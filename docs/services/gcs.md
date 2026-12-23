@@ -360,7 +360,10 @@ not send. floci-gcp also sends `Vary: Origin` whenever it echoes the request's o
 
 **Cloud Storage gRPC v2:**
 
-- Buckets: `CreateBucket`, `GetBucket`, `ListBuckets`, `UpdateBucket`, `DeleteBucket`
+- Buckets: `CreateBucket`, `GetBucket`, `ListBuckets`, `UpdateBucket`, `DeleteBucket`. Bucket responses
+  include `autoclass` and `lifecycle` as stored. `CreateBucket` and `UpdateBucket` (mask paths `autoclass`,
+  `autoclass.enabled`, `autoclass.terminal_storage_class`) set `autoclass` but not yet `lifecycle`. Lifecycle
+  date conditions (`created_before`, `custom_time_before`, `noncurrent_time_before`) are not returned yet
 - Objects: `ComposeObject`, `GetObject`, `ListObjects`, `UpdateObject`, `DeleteObject`,
   `RewriteObject`; object system metadata (`cacheControl`, `contentDisposition`, `contentEncoding`,
   `contentLanguage`, `customTime`, `storageClass`) round-trips with the REST path
@@ -393,7 +396,7 @@ Unsupported RPCs return gRPC `UNIMPLEMENTED`.
 
 - `CreateBucket` (names validated against the GCS naming rules; a duplicate reports
   `reason: conflict`) (with `location`, `customPlacementConfig.dataLocations`, `storageClass`, `versioning`,
-  `lifecycle`, `cors`, `retentionPolicy`)
+  `lifecycle`, `cors`, `retentionPolicy`, `autoclass`)
 - Every bucket resource (REST and gRPC) reports `locationType`: `dual-region` for the predefined
   dual-regions `ASIA1`, `EUR4`, `EUR5`, `EUR7`, `EUR8` and `NAM4` or when `customPlacementConfig` names two data locations,
   `multi-region` for `US`, `EU` and `ASIA`, otherwise `region`. `GET /b/{bucket}/storageLayout`
@@ -403,6 +406,12 @@ Unsupported RPCs return gRPC `UNIMPLEMENTED`.
 - `ListBuckets` (with `pageToken` pagination)
 - `UpdateBucket` / `PatchBucket`. A JSON `PATCH` merges `labels` into the existing labels,
   and a label set to `null` is removed
+- Autoclass: `autoclass.enabled` and `autoclass.terminalStorageClass` (`NEARLINE` or `ARCHIVE`, `NEARLINE`
+  when not given) are accepted on create, `PUT` and `PATCH`; any other terminal class answers
+  `400 invalid`. A bucket with Autoclass enabled must use the `STANDARD` storage class, else `400 invalid`.
+  The output-only `toggleTime` and `terminalStorageClassUpdateTime` are stamped when Autoclass is first set
+  or when the value they track changes, and kept otherwise. Autoclass is absent until first set. Objects are
+  not moved between storage classes
 - `DeleteBucket`
 - `GetBucketIamPolicy` / `SetBucketIamPolicy`
 - `TestBucketIamPermissions`, `GET /b/{bucket}/iam/testPermissions?permissions=...` (the GCS

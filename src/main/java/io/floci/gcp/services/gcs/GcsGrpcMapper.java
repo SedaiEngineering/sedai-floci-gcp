@@ -85,6 +85,24 @@ final class GcsGrpcMapper {
             }
             value.setSoftDeletePolicy(softDelete);
         }
+        if (stored.getAutoclass() != null) {
+            Map<String, java.lang.Object> storedAutoclass = stored.getAutoclass();
+            Bucket.Autoclass.Builder autoclass = Bucket.Autoclass.newBuilder()
+                    .setEnabled(Boolean.TRUE.equals(storedAutoclass.get("enabled")));
+            if (storedAutoclass.get("terminalStorageClass") instanceof String terminalStorageClass) {
+                autoclass.setTerminalStorageClass(terminalStorageClass);
+            }
+            if (storedAutoclass.get("toggleTime") instanceof String toggleTime) {
+                timestamp(toggleTime).ifPresent(autoclass::setToggleTime);
+            }
+            if (storedAutoclass.get("terminalStorageClassUpdateTime") instanceof String terminalUpdateTime) {
+                timestamp(terminalUpdateTime).ifPresent(autoclass::setTerminalStorageClassUpdateTime);
+            }
+            value.setAutoclass(autoclass);
+        }
+        if (stored.getLifecycle() != null) {
+            value.setLifecycle(lifecycle(stored.getLifecycle()));
+        }
         if (stored.getCanonicalIamConfiguration() != null) {
             Bucket.IamConfig.Builder iamConfig = Bucket.IamConfig.newBuilder();
             if (stored.getCanonicalIamConfiguration().get("uniformBucketLevelAccess")
@@ -130,6 +148,9 @@ final class GcsGrpcMapper {
         if (bucket.hasSoftDeletePolicy()) {
             body.put("softDeletePolicy", softDeletePolicy(bucket));
         }
+        if (bucket.hasAutoclass()) {
+            body.put("autoclass", autoclass(bucket));
+        }
         body.put("defaultEventBasedHold", bucket.getDefaultEventBasedHold());
         return body;
     }
@@ -167,6 +188,10 @@ final class GcsGrpcMapper {
                         patch.put("softDeletePolicy", softDeletePolicy(bucket));
                 case "default_event_based_hold" ->
                         patch.put("defaultEventBasedHold", bucket.getDefaultEventBasedHold());
+                case "autoclass" -> patch.put("autoclass", autoclass(bucket));
+                case "autoclass.enabled" -> autoclassPatch(patch).put("enabled", bucket.getAutoclass().getEnabled());
+                case "autoclass.terminal_storage_class" -> autoclassPatch(patch)
+                        .put("terminalStorageClass", bucket.getAutoclass().getTerminalStorageClass());
                 default -> {
                     if (path.startsWith("labels.")) {
                         // A per-key path sets that label, or removes it (null) when the request's map lacks the key.
@@ -265,6 +290,89 @@ final class GcsGrpcMapper {
         // submessage. Its presence makes the plain proto3 false value intentional.
         merged.put("enabled", requested.getEnabled());
         return merged;
+    }
+
+    /**
+     * The JSON form of a request's Autoclass message. The times are output-only, so only {@code enabled} and a
+     * set {@code terminal_storage_class} are taken; GcsService stamps the times.
+     */
+    private static Map<String, java.lang.Object> autoclass(Bucket bucket) {
+        Map<String, java.lang.Object> autoclass = new LinkedHashMap<>();
+        autoclass.put("enabled", bucket.getAutoclass().getEnabled());
+        if (bucket.getAutoclass().hasTerminalStorageClass()) {
+            autoclass.put("terminalStorageClass", bucket.getAutoclass().getTerminalStorageClass());
+        }
+        return autoclass;
+    }
+
+    /**
+     * The stored JSON API lifecycle ({@code {"rule": [{"action": …, "condition": …}]}}) as the gRPC
+     * {@code Bucket.Lifecycle}. The date conditions (createdBefore, customTimeBefore, noncurrentTimeBefore) are not
+     * mapped yet.
+     */
+    private static Bucket.Lifecycle lifecycle(Map<String, java.lang.Object> stored) {
+        Bucket.Lifecycle.Builder lifecycle = Bucket.Lifecycle.newBuilder();
+        if (stored.get("rule") instanceof java.util.List<?> rules) {
+            for (java.lang.Object rule : rules) {
+                if (rule instanceof Map<?, ?> storedRule) {
+                    lifecycle.addRule(lifecycleRule(storedRule));
+                }
+            }
+        }
+        return lifecycle.build();
+    }
+
+    private static Bucket.Lifecycle.Rule lifecycleRule(Map<?, ?> stored) {
+        Bucket.Lifecycle.Rule.Builder rule = Bucket.Lifecycle.Rule.newBuilder();
+        if (stored.get("action") instanceof Map<?, ?> action) {
+            Bucket.Lifecycle.Rule.Action.Builder protoAction = Bucket.Lifecycle.Rule.Action.newBuilder();
+            if (action.get("type") instanceof String type) {
+                protoAction.setType(type);
+            }
+            if (action.get("storageClass") instanceof String storageClass) {
+                protoAction.setStorageClass(storageClass);
+            }
+            rule.setAction(protoAction);
+        }
+        if (stored.get("condition") instanceof Map<?, ?> condition) {
+            Bucket.Lifecycle.Rule.Condition.Builder protoCondition = Bucket.Lifecycle.Rule.Condition.newBuilder();
+            intValue(condition.get("age")).ifPresent(protoCondition::setAgeDays);
+            intValue(condition.get("numNewerVersions")).ifPresent(protoCondition::setNumNewerVersions);
+            intValue(condition.get("daysSinceNoncurrentTime")).ifPresent(protoCondition::setDaysSinceNoncurrentTime);
+            intValue(condition.get("daysSinceCustomTime")).ifPresent(protoCondition::setDaysSinceCustomTime);
+            if (condition.get("isLive") instanceof Boolean isLive) {
+                protoCondition.setIsLive(isLive);
+            }
+            strings(condition.get("matchesPrefix")).forEach(protoCondition::addMatchesPrefix);
+            strings(condition.get("matchesSuffix")).forEach(protoCondition::addMatchesSuffix);
+            strings(condition.get("matchesStorageClass")).forEach(protoCondition::addMatchesStorageClass);
+            rule.setCondition(protoCondition);
+        }
+        return rule.build();
+    }
+
+    /** A JSON number, or a number sent as a string, as an int; empty when absent. */
+    private static java.util.Optional<Integer> intValue(java.lang.Object value) {
+        if (value instanceof Number number) {
+            return java.util.Optional.of(number.intValue());
+        }
+        if (value instanceof String text && !text.isBlank()) {
+            return java.util.Optional.of(Integer.parseInt(text.trim()));
+        }
+        return java.util.Optional.empty();
+    }
+
+    private static java.util.List<String> strings(java.lang.Object value) {
+        if (!(value instanceof java.util.List<?> list)) {
+            return java.util.List.of();
+        }
+        return list.stream().filter(String.class::isInstance).map(String.class::cast).toList();
+    }
+
+    /** The Autoclass part of an update patch, created on the first {@code autoclass.*} mask path. */
+    @SuppressWarnings("unchecked")
+    private static Map<String, java.lang.Object> autoclassPatch(Map<String, java.lang.Object> patch) {
+        return (Map<String, java.lang.Object>) patch.computeIfAbsent("autoclass", key -> new LinkedHashMap<>());
     }
 
     private static Map<String, Object> softDeletePolicy(Bucket bucket) {

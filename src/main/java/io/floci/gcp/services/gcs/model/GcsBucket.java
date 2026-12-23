@@ -38,6 +38,9 @@ public class GcsBucket {
     private Map<String, Object> softDeletePolicy;
     private Map<String, Object> iamConfiguration;
     private Boolean defaultEventBasedHold;
+    // Absent until Autoclass is first set, as on GCS: enabled, terminalStorageClass, and the output-only
+    // toggleTime and terminalStorageClassUpdateTime, which only move when the value they track changes.
+    private Map<String, Object> autoclass;
 
     public String getKind() { return kind; }
     public void setKind(String kind) { this.kind = kind; }
@@ -162,4 +165,7 @@ public class GcsBucket {
 
     public Boolean getDefaultEventBasedHold() { return defaultEventBasedHold; }
     public void setDefaultEventBasedHold(Boolean defaultEventBasedHold) { this.defaultEventBasedHold = defaultEventBasedHold; }
+
+    public Map<String, Object> getAutoclass() { return autoclass; }
+    public void setAutoclass(Map<String, Object> autoclass) { this.autoclass = autoclass; }
 }

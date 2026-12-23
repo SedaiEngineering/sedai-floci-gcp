@@ -319,6 +319,11 @@ public class GcsService {
                 if (body.containsKey("defaultEventBasedHold")) {
                     bucket.setDefaultEventBasedHold((Boolean) body.get("defaultEventBasedHold"));
                 }
+                if (body.get("autoclass") instanceof Map<?, ?> requestedAutoclass) {
+                    Map<String, Object> createdAutoclass = autoclass((Map<String, Object>) requestedAutoclass, null);
+                    requireStandardStorageClassForAutoclass(createdAutoclass, storageClass);
+                    bucket.setAutoclass(createdAutoclass);
+                }
             }
             bucket.setSoftDeletePolicy(softDeletePolicy(
                     body != null && body.get("softDeletePolicy") instanceof Map<?, ?> requested
@@ -465,6 +470,12 @@ public class GcsService {
             Map<String, Object> updatedSoftDeletePolicy = patch.get("softDeletePolicy") instanceof Map<?, ?> requested
                     ? softDeletePolicy((Map<String, Object>) requested, bucket.getSoftDeletePolicy())
                     : null;
+            Map<String, Object> updatedAutoclass = patch.get("autoclass") instanceof Map<?, ?> requestedAutoclass
+                    ? autoclass((Map<String, Object>) requestedAutoclass, bucket.getAutoclass())
+                    : null;
+            requireStandardStorageClassForAutoclass(
+                    patch.containsKey("autoclass") ? updatedAutoclass : bucket.getAutoclass(),
+                    patch.containsKey("storageClass") ? (String) patch.get("storageClass") : bucket.getStorageClass());
             if (patch.containsKey("labels") && resolvedFields) {
                 bucket.setLabels((Map<String, String>) patch.get("labels"));
             } else if (patch.containsKey(GcsGrpcMapper.LABEL_CHANGES) && resolvedFields) {
@@ -497,6 +508,9 @@ public class GcsService {
             }
             if (patch.containsKey("defaultEventBasedHold")) {
                 bucket.setDefaultEventBasedHold((Boolean) patch.get("defaultEventBasedHold"));
+            }
+            if (patch.containsKey("autoclass")) {
+                bucket.setAutoclass(updatedAutoclass);
             }
             long metageneration = Long.parseLong(bucket.getMetageneration());
             bucket.setMetageneration(Long.toString(metageneration + 1));
@@ -534,6 +548,16 @@ public class GcsService {
             Object enabled = versioning.get("enabled");
             if (enabled != null && !(enabled instanceof Boolean)) {
                 throw invalidField("versioning.enabled", "a boolean");
+            }
+        }
+        if (fields.get("autoclass") instanceof Map<?, ?> autoclass) {
+            Object enabled = autoclass.get("enabled");
+            if (enabled != null && !(enabled instanceof Boolean)) {
+                throw invalidField("autoclass.enabled", "a boolean");
+            }
+            Object terminalStorageClass = autoclass.get("terminalStorageClass");
+            if (terminalStorageClass != null && !(terminalStorageClass instanceof String)) {
+                throw invalidField("autoclass.terminalStorageClass", "a string");
             }
         }
         if (fields.get("retentionPolicy") instanceof Map<?, ?> retentionPolicy) {
@@ -1232,7 +1256,10 @@ public class GcsService {
             "contentEncoding", "contentLanguage", "cacheControl", "customTime");
 
     private static final List<String> PATCHED_BUCKET_OBJECT_FIELDS = List.of("versioning", "lifecycle",
-            "retentionPolicy", "softDeletePolicy", "iamConfiguration");
+            "retentionPolicy", "softDeletePolicy", "iamConfiguration", "autoclass");
+
+    /** The coldest classes Autoclass may move objects to; the storage/v1 Bucket resource allows only these. */
+    private static final List<String> AUTOCLASS_TERMINAL_STORAGE_CLASSES = List.of("NEARLINE", "ARCHIVE");
 
     private static final List<String> CORS_STRING_LIST_FIELDS = List.of("origin", "method", "responseHeader");
 
@@ -1482,6 +1509,49 @@ public class GcsService {
                     ? nowTimestamp() : effectiveTime);
         }
         return policy;
+    }
+
+    /**
+     * The stored form of a requested Autoclass configuration, merged over the stored one. The terminal storage class
+     * is NEARLINE unless ARCHIVE is asked for. {@code toggleTime} and {@code terminalStorageClassUpdateTime} are
+     * output-only per the storage/v1 Bucket resource: each is stamped when Autoclass is first set or when the value
+     * it tracks changes, and kept otherwise, so reading the bucket again returns the same configuration.
+     */
+    private static Map<String, Object> autoclass(Map<String, Object> requested, Map<String, Object> current) {
+        boolean enabled = requested.containsKey("enabled")
+                ? Boolean.TRUE.equals(requested.get("enabled"))
+                : current != null && Boolean.TRUE.equals(current.get("enabled"));
+        String terminalStorageClass;
+        if (requested.get("terminalStorageClass") instanceof String requestedTerminal) {
+            terminalStorageClass = requestedTerminal;
+        } else if (current != null && current.get("terminalStorageClass") instanceof String storedTerminal) {
+            terminalStorageClass = storedTerminal;
+        } else {
+            terminalStorageClass = "NEARLINE";
+        }
+        if (!AUTOCLASS_TERMINAL_STORAGE_CLASSES.contains(terminalStorageClass)) {
+            throw GcpException.invalidArgument("Invalid autoclass.terminalStorageClass: " + terminalStorageClass
+                    + ". It must be NEARLINE or ARCHIVE.").withReason("invalid");
+        }
+        String now = nowTimestamp();
+        boolean toggled = current == null || enabled != Boolean.TRUE.equals(current.get("enabled"));
+        boolean terminalChanged = current == null || !terminalStorageClass.equals(current.get("terminalStorageClass"));
+        Map<String, Object> stored = new LinkedHashMap<>();
+        stored.put("enabled", enabled);
+        stored.put("toggleTime", toggled ? now : current.get("toggleTime"));
+        stored.put("terminalStorageClass", terminalStorageClass);
+        stored.put("terminalStorageClassUpdateTime",
+                terminalChanged ? now : current.get("terminalStorageClassUpdateTime"));
+        return stored;
+    }
+
+    /** GCS keeps the default storage class of a bucket with Autoclass enabled at STANDARD and refuses any other. */
+    private static void requireStandardStorageClassForAutoclass(Map<String, Object> autoclass, String storageClass) {
+        if (autoclass != null && Boolean.TRUE.equals(autoclass.get("enabled"))
+                && !"STANDARD".equalsIgnoreCase(storageClass)) {
+            throw GcpException.invalidArgument("A bucket with Autoclass enabled must use the STANDARD storage class, not "
+                    + storageClass + ".").withReason("invalid");
+        }
     }
 
     private static GcpException invalidSoftDeleteRetention(Object duration) {
